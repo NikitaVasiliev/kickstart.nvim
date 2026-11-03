@@ -9,6 +9,8 @@ return {
     ---@module "render-markdown"
     ---@type render.md.UserConfig
     opts = {
+      -- Fenced Markdown examples are code, including table-shaped content.
+      nested = false,
       -- Keep the reading view stable until insert/visual mode is requested.
       anti_conceal = { disabled_modes = { "n" } },
       win_options = { concealcursor = { rendered = "nc" } },

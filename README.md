@@ -15,7 +15,10 @@ behavior in the document.
 
 - `<Space>mt`: open the nearest table in a scrollable reader/editor.
 - In the table: use normal navigation/search, `Tab` / `Shift-Tab` to choose a
-  column, and `Enter` to edit the selected cell. The bar shows the row and column.
+  column. `i` edits the cell in place, `a` appends, and `cc` replaces its contents.
+  `Esc` applies and returns to navigation; `Ctrl-C` cancels. The bar shows the row
+  and column. `Enter` opens the larger cell editor.
+- `u` / `Ctrl-R` undo and redo changes in the document.
 - In the cell editor: `Ctrl-S` applies and closes; `:w` applies and stays open;
   `q` in normal mode cancels unsaved edits. Newlines become spaces and pipes are
   escaped when applied.

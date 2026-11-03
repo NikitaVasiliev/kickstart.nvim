@@ -35,7 +35,7 @@ function M.replace_cell(line, range, text)
   return line:sub(1, range[1]) .. " " .. text .. " " .. line:sub(range[2] + 1)
 end
 
-local function cell_editor(buf, row, column, label, raw, range, on_save)
+local function cell_editor(buf, row, column, label, raw, range, on_save, inline)
   if not vim.api.nvim_buf_is_loaded(buf) or vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1] ~= raw then
     vim.notify("Table row changed; open the cell again", vim.log.levels.WARN)
     return
@@ -48,13 +48,16 @@ local function cell_editor(buf, row, column, label, raw, range, on_save)
   vim.bo[edit].filetype = "text"
   vim.api.nvim_buf_set_name(edit, ("markdown-cell://%d/%d/%d/%d"):format(buf, row + 1, column, edit))
   local value = vim.trim(raw:sub(range[1] + 1, range[2])):gsub("\\|", "|")
+  if inline and inline.replace then
+    value = ""
+  end
   vim.api.nvim_buf_set_lines(edit, 0, -1, false, { value })
   vim.bo[edit].modified = false
 
   local w = math.max(1, math.min(100, vim.o.columns - 6))
   local h = math.max(1, math.min(16, vim.o.lines - 8))
   h = math.min(h, math.max(5, math.ceil(vim.fn.strdisplaywidth(value) / w) + 2))
-  local win = vim.api.nvim_open_win(edit, true, {
+  local window = {
     relative = "editor",
     width = w,
     height = h,
@@ -65,13 +68,32 @@ local function cell_editor(buf, row, column, label, raw, range, on_save)
     title_pos = "center",
     footer = " Ctrl-S apply · :w apply · q cancel ",
     footer_pos = "center",
-  })
+  }
+  if inline then
+    window = {
+      relative = "win",
+      win = inline.win,
+      bufpos = inline.bufpos,
+      row = 0,
+      col = 0,
+      width = inline.width,
+      height = inline.height,
+      style = "minimal",
+      zindex = 60,
+    }
+  end
+  local win = vim.api.nvim_open_win(edit, true, window)
   vim.wo[win].wrap = true
   vim.wo[win].linebreak = true
   vim.wo[win].number = false
   vim.wo[win].relativenumber = false
   vim.wo[win].signcolumn = "no"
   vim.wo[win].spell = vim.wo.spell
+  if inline then
+    vim.wo[win].scrolloff = 0
+    vim.wo[win].breakindent = false
+    vim.wo[win].showbreak = ""
+  end
 
   local function save()
     if not vim.api.nvim_buf_is_loaded(buf) or not vim.bo[buf].modifiable then
@@ -85,7 +107,12 @@ local function cell_editor(buf, row, column, label, raw, range, on_save)
     end
     local text = table.concat(vim.api.nvim_buf_get_lines(edit, 0, -1, false), "\n")
     local replacement = M.replace_cell(raw, range, text)
-    vim.api.nvim_buf_set_text(buf, pos[1], 0, pos[1], #raw, { replacement })
+    if replacement ~= raw then
+      -- The source is hidden while cells are edited. Explicitly close its
+      -- undo block so separate cell edits remain separately undoable.
+      vim.bo[buf].undolevels = vim.bo[buf].undolevels
+      vim.api.nvim_buf_set_text(buf, pos[1], 0, pos[1], #raw, { replacement })
+    end
     range = { range[1], range[2] + #replacement - #raw }
     raw = replacement
     vim.bo[edit].modified = false
@@ -106,6 +133,9 @@ local function cell_editor(buf, row, column, label, raw, range, on_save)
       if vim.api.nvim_buf_is_valid(buf) then
         pcall(vim.api.nvim_buf_del_extmark, buf, ns, mark)
       end
+      if inline and inline.on_close then
+        inline.on_close()
+      end
     end,
   })
   local function close()
@@ -120,6 +150,24 @@ local function cell_editor(buf, row, column, label, raw, range, on_save)
     end
   end, { buffer = edit, desc = "Apply cell to Markdown table" })
   vim.keymap.set("n", "q", close, { buffer = edit, desc = "Cancel cell edit" })
+  if inline then
+    vim.keymap.set({ "n", "i" }, "<Esc>", function()
+      if save() then
+        vim.cmd.stopinsert()
+        close()
+      end
+    end, { buffer = edit, desc = "Apply cell and return to table" })
+    vim.keymap.set({ "n", "i" }, "<C-c>", function()
+      vim.cmd.stopinsert()
+      close()
+    end, { buffer = edit, desc = "Cancel cell edit" })
+    if inline.append then
+      vim.api.nvim_win_set_cursor(win, { 1, #value })
+      vim.cmd.startinsert({ bang = true })
+    else
+      vim.cmd.startinsert()
+    end
+  end
 end
 
 -- Find the nearest actual GFM table, including when conceal_lines has moved the
@@ -133,8 +181,14 @@ local function find_table(buf, row)
   local root = parser:parse()[1]:root()
   local nearest, distance
   local function visit(node)
+    if node:type() == "fenced_code_block" or node:type() == "indented_code_block" then
+      return
+    end
     if node:type() == "pipe_table" then
-      local first, _, last = node:range()
+      local first, _, last, last_col = node:range()
+      if last_col == 0 then
+        last = last - 1
+      end
       local d = math.max(first - row, row - last, 0)
       if not distance or d < distance then
         nearest, distance = node, d
@@ -148,7 +202,7 @@ local function find_table(buf, row)
     end
   end
   visit(root)
-  return nearest
+  return nearest, distance
 end
 
 function M.open(opts)
@@ -156,9 +210,11 @@ function M.open(opts)
   local buf = vim.api.nvim_get_current_buf()
   local source_win = vim.api.nvim_get_current_win()
   local source_row = vim.api.nvim_win_get_cursor(0)[1] - 1
-  local node = find_table(buf, source_row)
-  if not node then
-    vim.notify("No Markdown tables found", vim.log.levels.INFO)
+  local node, distance = find_table(buf, source_row)
+  if not node or (opts.entry and distance ~= 0) then
+    if not opts.entry then
+      vim.notify("No Markdown tables found", vim.log.levels.INFO)
+    end
     return
   end
   local anchor = vim.api.nvim_buf_set_extmark(buf, ns, node:start(), 0, {})
@@ -167,6 +223,8 @@ function M.open(opts)
   vim.bo[view].filetype = "mdtable"
   local w = math.max(1, vim.o.columns - 6)
   local h = math.max(1, vim.o.lines - 8)
+  local footer = opts.entry and " j/k navigate · continue past either end to return · q back "
+    or " Edits apply to the document; save it with :w "
   local win = vim.api.nvim_open_win(view, true, {
     relative = "editor",
     width = w,
@@ -174,10 +232,9 @@ function M.open(opts)
     row = 2,
     col = 2,
     border = "rounded",
-    title = " Markdown table · Enter edit · Tab column · q close ",
+    title = " Table · i/a edit · Enter expand · Tab column · q close ",
     title_pos = "center",
-    footer = opts.entry and " j/k navigate · continue past either end to return · q back "
-      or " Edits apply to the document; save it with :w ",
+    footer = footer,
     footer_pos = "center",
   })
   vim.wo[win].wrap = false
@@ -201,7 +258,7 @@ function M.open(opts)
     end
     return index
   end
-  local function refresh()
+  local function render_table()
     if not vim.api.nvim_buf_is_loaded(buf) then
       return false
     end
@@ -232,6 +289,9 @@ function M.open(opts)
     for c = 1, ncols do
       naturals[c] = 1
       headers[c] = vim.trim(rows[1].cells[c])
+      if headers[c] == "" then
+        headers[c] = "Column " .. c
+      end
     end
     for _, row in ipairs(rows) do
       row.words = {}
@@ -317,6 +377,12 @@ function M.open(opts)
     vim.api.nvim_win_set_cursor(win, { l, positions[l][selected][1] + 1 })
     return true
   end
+  local function refresh()
+    -- strdisplaywidth() uses the current window's linebreak/wrap settings.
+    -- Saves can arrive from a tiny inline editor; measure in the table window
+    -- so its narrow wrapping does not inflate cell widths and shrink padding.
+    return vim.api.nvim_win_call(win, render_table)
+  end
   local function highlight()
     if not line_rows then
       return
@@ -379,6 +445,77 @@ function M.open(opts)
       end)
     end
   end, { buffer = view, desc = "Edit selected table cell" })
+  local function edit_inline(append, replace)
+    local index = current()
+    local row = rows[index]
+    local range = row.ranges[selected]
+    if not range then
+      vim.notify("This row has no cell in that column", vim.log.levels.INFO)
+      return
+    end
+    -- Bring the cell's start into view before placing its input window. This
+    -- also handles starting an edit on the separator below a tall/scrolled row.
+    local line = first_lines[index]
+    local cell = positions[line][selected]
+    vim.api.nvim_win_set_cursor(win, { line, cell[1] + 1 })
+    vim.cmd.redraw()
+    local text = vim.api.nvim_buf_get_lines(view, line - 1, line, false)[1]
+    local height = 0
+    for l = line, vim.api.nvim_buf_line_count(view) do
+      if line_rows[l] ~= index or not positions[l] then
+        break
+      end
+      height = height + 1
+    end
+    local screen = vim.fn.screenpos(win, line, cell[1] + 2)
+    local bottom = vim.fn.getwininfo(win)[1].winrow + vim.api.nvim_win_get_height(win)
+    cell_editor(buf, row.source, selected, headers[selected], row.raw, range, function()
+      refresh()
+      highlight()
+    end, {
+      win = win,
+      bufpos = { line - 1, cell[1] + 1 },
+      width = math.max(1, vim.fn.strdisplaywidth(text:sub(cell[1] + 2, cell[2] - 1))),
+      height = math.max(1, math.min(height, bottom - screen.row)),
+      append = append,
+      replace = replace,
+      on_close = function()
+        if vim.api.nvim_win_is_valid(win) then
+          vim.api.nvim_win_set_config(win, { footer = footer })
+        end
+      end,
+    })
+    vim.api.nvim_win_set_config(win, { footer = " Esc apply · Ctrl-C cancel " })
+  end
+  for _, key in ipairs({ "i", "I" }) do
+    vim.keymap.set("n", key, function()
+      edit_inline(false, false)
+    end, { buffer = view, desc = "Edit table cell in place" })
+  end
+  for _, key in ipairs({ "a", "A" }) do
+    vim.keymap.set("n", key, function()
+      edit_inline(true, false)
+    end, { buffer = view, desc = "Append to table cell" })
+  end
+  for _, key in ipairs({ "cc", "S" }) do
+    vim.keymap.set("n", key, function()
+      edit_inline(false, true)
+    end, { buffer = view, desc = "Replace table cell" })
+  end
+  for key, command in pairs({ u = "undo", ["<C-r>"] = "redo" }) do
+    vim.keymap.set("n", key, function()
+      if not vim.api.nvim_buf_is_loaded(buf) or not vim.bo[buf].modifiable then
+        return
+      end
+      vim.api.nvim_buf_call(buf, function()
+        vim.cmd(command)
+      end)
+      if refresh() then
+        highlight()
+      end
+      require("render-markdown").render({ buf = buf, event = "md_table_edit" })
+    end, { buffer = view, desc = command .. " table edit in document" })
+  end
   for key, delta in pairs({ ["<Tab>"] = 1, ["<S-Tab>"] = -1 }) do
     vim.keymap.set("n", key, function()
       local index = current()

@@ -398,9 +398,9 @@ local function render(self)
   end
 
   for _, row in ipairs(data.rows) do
-    self.marks:add(cfg, true, row.node.start_row, 0, { conceal_lines = "" })
+    self.marks:add(cfg, "table_border", row.node.start_row, 0, { conceal_lines = "" })
   end
-  self.marks:add(cfg, true, data.delim.start_row, 0, { conceal_lines = "" })
+  self.marks:add(cfg, "table_border", data.delim.start_row, 0, { conceal_lines = "" })
   self.marks:add(cfg, false, anchor, 0, { virt_lines = virt, virt_lines_above = above })
   return true
 end
@@ -418,7 +418,7 @@ function M.move(key)
     local ui = require("render-markdown.core.ui")
     for _, extmark in ipairs(ui.get(vim.api.nvim_get_current_buf()):get()) do
       local mark = extmark:get()
-      if extmark.id and mark.opts.conceal_lines ~= nil then
+      if extmark.id and mark.conceal == "table_border" and mark.opts.conceal_lines ~= nil then
         local last = mark.opts.end_row or mark.start_row
         for row = mark.start_row, last do
           hidden[row + 1] = true
