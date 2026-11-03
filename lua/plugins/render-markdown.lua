@@ -8,7 +8,29 @@ return {
     },
     ---@module "render-markdown"
     ---@type render.md.UserConfig
-    opts = {},
+    opts = {
+      -- Keep the reading view stable until insert/visual mode is requested.
+      anti_conceal = { disabled_modes = { "n" } },
+      win_options = { concealcursor = { rendered = "nc" } },
+    },
+    keys = {
+      {
+        "<leader>mt",
+        function()
+          require("md_table_edit").open()
+        end,
+        ft = "markdown",
+        desc = "Open Markdown table reader/editor",
+      },
+      {
+        "<leader>mr",
+        function()
+          require("render-markdown").toggle()
+        end,
+        ft = "markdown",
+        desc = "Toggle Markdown rendering",
+      },
+    },
     config = function(_, opts)
       require("render-markdown").setup(opts)
       require("md_table_wrap").setup()

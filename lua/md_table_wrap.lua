@@ -379,6 +379,10 @@ local function render(self)
         end
         push(line, e.hl)
       end
+      -- Long prose rows need a visual boundary between separate actions.
+      if not diff and not e.header and e ~= entries[#entries] then
+        rule(b[4], b[5], b[6], cfg.row)
+      end
     end
   end
   rule(b[7], b[8], b[9], cfg.row)
@@ -401,7 +405,62 @@ local function render(self)
   return true
 end
 
+-- Virtual lines cannot hold a cursor. Enter the real-line table reader when
+-- gj/gk reaches concealed source, then continue normal navigation there.
+function M.move(key)
+  if vim.v.count > 0 then
+    vim.cmd.normal({ tostring(vim.v.count) .. key, bang = true })
+    return
+  end
+
+  local hidden = {}
+  if vim.wo.conceallevel > 0 and vim.wo.concealcursor:find("n", 1, true) then
+    local ui = require("render-markdown.core.ui")
+    for _, extmark in ipairs(ui.get(vim.api.nvim_get_current_buf()):get()) do
+      local mark = extmark:get()
+      if extmark.id and mark.opts.conceal_lines ~= nil then
+        local last = mark.opts.end_row or mark.start_row
+        for row = mark.start_row, last do
+          hidden[row + 1] = true
+        end
+      end
+    end
+  end
+
+  local before = vim.fn.winsaveview()
+  if not hidden[before.lnum] then
+    vim.cmd.normal({ "g" .. key, bang = true })
+  end
+  local row = vim.api.nvim_win_get_cursor(0)[1]
+  if not hidden[row] then
+    return
+  end
+  local opened = require("md_table_edit").open({ entry = key, source_view = before })
+  if not opened then
+    vim.fn.winrestview(before)
+  end
+end
+
 function M.setup()
+  local group = vim.api.nvim_create_augroup("md_table_wrap", {})
+  local function navigation(buf)
+    for _, mapping in ipairs({ { "j", "j" }, { "k", "k" }, { "<Down>", "j" }, { "<Up>", "k" } }) do
+      vim.keymap.set("n", mapping[1], function()
+        M.move(mapping[2])
+      end, { buffer = buf, silent = true, desc = mapping[2] == "j" and "Down" or "Up" })
+    end
+  end
+  vim.api.nvim_create_autocmd("FileType", {
+    group = group,
+    pattern = "markdown",
+    callback = function(event)
+      navigation(event.buf)
+    end,
+  })
+  if vim.bo.filetype == "markdown" then
+    navigation(vim.api.nvim_get_current_buf())
+  end
+
   local Render = require("render-markdown.render.markdown.table")
   local run = Render.run
   function Render:run()
@@ -416,7 +475,7 @@ function M.setup()
   -- render-markdown skips re-rendering a buffer that didn't change, so a
   -- window opened or closed on it (zen float) would keep the old table width.
   vim.api.nvim_create_autocmd({ "WinNew", "WinClosed" }, {
-    group = vim.api.nvim_create_augroup("md_table_wrap", {}),
+    group = group,
     callback = function()
       vim.schedule(function()
         local seen = {}
