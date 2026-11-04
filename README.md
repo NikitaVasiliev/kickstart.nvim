@@ -5,10 +5,11 @@ Refer to the [documentation](https://lazyvim.github.io/installation) to get star
 
 ### PR review navigation
 
-In a diff, `gf` opens the file for code browsing. Press `<Space>pb` to return
-to the most recent diff location, restoring its side, cursor, and scroll position.
-This also works after following definitions or opening other files. Keep the
-original diff open while browsing.
+In a diff, `gf` opens the file for code browsing. Press `<Space>pb` to open the
+diff at your current file and line, including after following definitions or
+opening another changed file. If the current location has no match, it restores
+the original `gf` location and scroll position. If you closed the review diff,
+`<Space>pb` reopens the same comparison first.
 
 ### Markdown tables
 

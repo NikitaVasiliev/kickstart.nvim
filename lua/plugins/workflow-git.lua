@@ -26,7 +26,7 @@ return {
         function()
           require("diffview_navigation").back()
         end,
-        desc = "PR: back to diff location",
+        desc = "PR: current location in diff",
       },
       {
         "<leader>Gl",
@@ -71,7 +71,8 @@ return {
         local commit = file and file.rev and file.rev.commit
         local wt = commit and vim.fn.glob(vim.fn.stdpath("cache") .. "/rev-review/*-" .. commit:sub(1, 12), false, true)[1]
         if not wt then
-          return require("diffview.actions").goto_file_edit()
+          require("diffview.actions").goto_file_edit()
+          return { root = view.adapter.ctx.toplevel, side = "b" }
         end
         local path = wt .. "/" .. file.path
         if file.nulled or vim.fn.filereadable(path) == 0 then
@@ -85,6 +86,7 @@ return {
           vim.cmd("tabnew")
         end
         vim.cmd(("edit +%d %s"):format(line, vim.fn.fnameescape(path)))
+        return { root = wt, side = win == layout.a and "a" or "b" }
       end
 
       local function goto_file_and_remember()
