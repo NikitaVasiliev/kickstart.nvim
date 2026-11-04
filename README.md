@@ -3,6 +3,13 @@
 A starter template for [LazyVim](https://github.com/LazyVim/LazyVim).
 Refer to the [documentation](https://lazyvim.github.io/installation) to get started.
 
+### PR review navigation
+
+In a diff, `gf` opens the file for code browsing. Press `<Space>pb` to return
+to the most recent diff location, restoring its side, cursor, and scroll position.
+This also works after following definitions or opening other files. Keep the
+original diff open while browsing.
+
 ### Markdown tables
 
 Normal mode keeps Markdown rendered under the cursor. Insert and visual modes

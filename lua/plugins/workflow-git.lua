@@ -22,6 +22,13 @@ return {
       { "<leader>Gf", "<cmd>DiffviewFileHistory --follow %<cr>", desc = "File history" },
       { "<leader>Gm", "<cmd>DiffviewOpen master<cr>", desc = "Diff with master" },
       {
+        "<leader>pb",
+        function()
+          require("diffview_navigation").back()
+        end,
+        desc = "PR: back to diff location",
+      },
+      {
         "<leader>Gl",
         function()
           local current_line = vim.fn.line(".")
@@ -80,6 +87,10 @@ return {
         vim.cmd(("edit +%d %s"):format(line, vim.fn.fnameescape(path)))
       end
 
+      local function goto_file_and_remember()
+        require("diffview_navigation").open_file(goto_side_file)
+      end
+
       local function diffview_opts()
         -- Characters are ~2x taller than wide, so on a portrait screen cols/lines < 2
         local portrait = vim.o.columns < vim.o.lines * 2
@@ -100,7 +111,12 @@ return {
             view = {
               { "n", "[o", function() focus_diff_side("a") end, { desc = "Show old revision" } },
               { "n", "]o", function() focus_diff_side("b") end, { desc = "Show new revision" } },
-              { "n", "gf", goto_side_file, { desc = "Open file at this side's revision" } },
+              {
+                "n",
+                "gf",
+                goto_file_and_remember,
+                { desc = "Open file at this side's revision (<leader>pb returns)" },
+              },
               { "n", "<leader>Gk", toggle_checked_file, { desc = "Toggle file checked" } },
             },
             file_panel = {
