@@ -143,6 +143,10 @@ function M.back()
   end
 
   local view = require("diffview.scene.views.diff.diff_view").DiffView(vim.tbl_extend("force", location.reopen, {
+    -- The review may have refreshed its revisions after gf saved this origin.
+    rev_arg = location.diff.rev_arg,
+    left = location.diff.left,
+    right = location.diff.right,
     options = vim.deepcopy(location.reopen.options),
   }))
   -- A reopened view populates its file list asynchronously.

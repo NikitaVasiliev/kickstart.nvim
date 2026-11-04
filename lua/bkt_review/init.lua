@@ -1156,6 +1156,43 @@ function M.export_revdiff()
   end)
 end
 
+-- Resolve the symbolic PR range again: DiffviewRefresh alone keeps the commit
+-- SHAs captured when the view opened, even after sync advances HEAD.
+function M.refresh_diff(s)
+  s = s or M.active
+  if not s then
+    return
+  end
+  if not (s.tab and api.nvim_tabpage_is_valid(s.tab)) then
+    return open_review_tab(s)
+  end
+  api.nvim_set_current_tabpage(s.tab)
+  local view = require("diffview.lib").get_current_view()
+  if not view then
+    return open_review_tab(s)
+  end
+  view:set_revs((s.dst and ("origin/" .. s.dst) or "HEAD") .. "...HEAD")
+
+  -- gf may have opened ordinary worktree buffers before sync changed disk.
+  -- Reload only clean buffers in this PR worktree; leave user edits alone.
+  for _, buf in ipairs(api.nvim_list_bufs()) do
+    if api.nvim_buf_is_loaded(buf) and vim.bo[buf].buftype == "" and not vim.bo[buf].modified then
+      local path = api.nvim_buf_get_name(buf)
+      if vim.startswith(path, s.wt .. "/") then
+        api.nvim_buf_call(buf, function()
+          local autoread = vim.bo[buf].autoread
+          vim.bo[buf].autoread = true
+          local ok, err = pcall(vim.cmd, "checktime " .. buf)
+          vim.bo[buf].autoread = autoread
+          if not ok then
+            error(err)
+          end
+        end)
+      end
+    end
+  end
+end
+
 -- re-fetch the PR (new commits + comments) and refresh the diff + overlay
 function M.refresh()
   local s = M.active
@@ -1170,11 +1207,9 @@ function M.refresh()
       if c then
         set_threads(s, as_list(c) or {}, true)
       end
-      if s.tab and api.nvim_tabpage_is_valid(s.tab) then
-        pcall(api.nvim_set_current_tabpage, s.tab)
-        pcall(vim.cmd, "DiffviewRefresh")
-      else
-        open_review_tab(s) -- the review tab was closed: bring it back
+      local ok, err = pcall(M.refresh_diff, s)
+      if not ok then
+        return notify("PR diff refresh failed: " .. tostring(err), vim.log.levels.ERROR)
       end
       local bufnr = api.nvim_get_current_buf()
       local info = M._buf and M._buf[bufnr]
