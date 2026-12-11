@@ -1,7 +1,8 @@
 -- Wrap render-markdown.nvim tables that don't fit the window: each cell is
 -- word-wrapped inside its column, so one table row takes several screen lines.
--- The raw rows are hidden with conceal_lines and the table is drawn as
--- virt_lines on the line next to it (virt_lines of a concealed line are hidden).
+-- Each raw row keeps its screen rows (so the cursor can walk the table) and is
+-- drawn over with overlays, one per wrapped screen row; the rest of the row's
+-- lines go in virt_lines below it. The delimiter row is hidden with conceal_lines.
 local M = {}
 
 local CODE = "RenderMarkdownCodeInline"
@@ -194,6 +195,52 @@ local function text_width(buf, fallback)
   return w or vim.api.nvim_win_get_width(fallback) - vim.fn.getwininfo(fallback)[1].textoff
 end
 
+-- Byte cols where each screen row of `row` starts in `win`. Concealed text
+-- still takes its wrapped rows, hence overlays on the raw text rather than
+-- conceal. nvim_win_text_height on a cut line gives the char that overflows;
+-- with 'linebreak' the row then starts after the last break before it.
+-- ponytail: ignores breakindent/showbreak shifts, only matter for indented tables
+local function row_starts(win, row)
+  local api = vim.api
+  local line = api.nvim_buf_get_lines(api.nvim_win_get_buf(win), row, row + 1, false)[1]
+  local pos = vim.str_utf_pos(line)
+  local function height(i)
+    local opts = { start_row = row, end_row = row }
+    if i then
+      opts.end_vcol = width(line:sub(1, (pos[i + 1] or #line + 1) - 1))
+    end
+    local h = api.nvim_win_text_height(win, opts)
+    return h.all - h.fill
+  end
+  local breakat = vim.o.breakat
+  local function isbreak(i)
+    return breakat:find(line:sub(pos[i], pos[i]), 1, true) ~= nil
+  end
+  local starts, ci = { 0 }, 1
+  for k = 2, height() do
+    local lo, hi = ci + 1, #pos
+    while lo < hi do
+      local mid = math.floor((lo + hi) / 2)
+      if height(mid) >= k then
+        hi = mid
+      else
+        lo = mid + 1
+      end
+    end
+    if vim.wo[win].linebreak then
+      for j = lo, ci + 1, -1 do
+        if isbreak(j - 1) and not isbreak(j) then
+          lo = j
+          break
+        end
+      end
+    end
+    ci = lo
+    starts[k] = pos[lo] - 1
+  end
+  return starts
+end
+
 local function line_width(chunks)
   local n = 0
   for _, c in ipairs(chunks) do
@@ -283,7 +330,7 @@ local function render(self)
     local r0 = row.node.start_row
     local header = row.node.type == "pipe_table_header"
     deleted(diff and diff.before[r0])
-    local e = { header = header, hl = diff and diff.hl[r0] }
+    local e = { header = header, hl = diff and diff.hl[r0], row = r0 }
     for c, cell in ipairs(row.cells) do
       e[c] = M.words(cell.node.text, header and "@markup.strong" or nil, link)
     end
@@ -311,20 +358,26 @@ local function render(self)
   local widths = M.col_widths(naturals, budget)
 
   local b, pad = cfg.border, cfg.padding
-  local virt = {}
+  -- A source row's first lines overlay its own screen rows; the rest goes in
+  -- virt_lines below it. `top` precedes the header.
+  local top, groups, owner = {}, {}, nil
+  local ww = vim.api.nvim_win_get_width(ctx.win) - vim.fn.getwininfo(ctx.win)[1].textoff
   local function new_line()
     return self:indent():line(true):pad(data.layout.col)
   end
   -- Stack the diff highlight under each chunk: syntax keeps its fg, the
   -- row gets the diff bg (the padding highlight would paint over it).
   local padding_hl = ctx.config.padding.highlight
-  local function push(line, hl)
+  local function chunks_of(line, hl)
     local chunks = line:get()
     for _, c in ipairs(hl and chunks or {}) do
       local h = c[2]
       c[2] = (h == nil or h == padding_hl) and hl or vim.list_extend({ hl }, type(h) == "table" and h or { h })
     end
-    virt[#virt + 1] = chunks
+    return chunks
+  end
+  local function push(line, hl)
+    table.insert(owner and owner.below or top, chunks_of(line, hl))
   end
   local function rule(l, m, r, hl, indicators, diff_hl)
     local parts = {}
@@ -360,6 +413,12 @@ local function render(self)
     else
       local hl = e.header and cfg.head or cfg.row
       local cells, height = {}, 1
+      local starts = e.row and row_starts(ctx.win, e.row) or {}
+      if e.row then
+        owner = { row = e.row, overlays = {}, below = {} }
+        groups[#groups + 1] = owner
+        height = #starts
+      end
       for c = 1, ncols do
         cells[c] = M.wrap(e[c] or {}, widths[c])
         height = math.max(height, #cells[c])
@@ -377,7 +436,17 @@ local function render(self)
           end
           line:pad(pad + fill - left):text(b[10], hl)
         end
-        push(line, e.hl)
+        if starts[l] then
+          -- cover the raw text to the window edge
+          local chunks = chunks_of(line, e.hl)
+          local fill = ww - line_width(chunks)
+          if fill > 0 then
+            chunks[#chunks + 1] = { (" "):rep(fill), padding_hl }
+          end
+          owner.overlays[#owner.overlays + 1] = { starts[l], chunks }
+        else
+          push(line, e.hl)
+        end
       end
       -- Long prose rows need a visual boundary between separate actions.
       if not diff and not e.header and e ~= entries[#entries] then
@@ -387,38 +456,38 @@ local function render(self)
   end
   rule(b[7], b[8], b[9], cfg.row)
 
-  -- virt_lines must sit on a visible line: the one after the table, else the one before.
-  local anchor, above
-  if last + 1 < vim.api.nvim_buf_line_count(ctx.buf) then
-    anchor, above = last + 1, true
-  elseif math.min(first, data.delim.start_row) > 0 then
-    anchor, above = math.min(first, data.delim.start_row) - 1, false
-  else
-    return false
-  end
-
-  for _, row in ipairs(data.rows) do
-    self.marks:add(cfg, "table_border", row.node.start_row, 0, { conceal_lines = "" })
-  end
   self.marks:add(cfg, "table_border", data.delim.start_row, 0, { conceal_lines = "" })
-  self.marks:add(cfg, false, anchor, 0, { virt_lines = virt, virt_lines_above = above })
+  for i, g in ipairs(groups) do
+    for _, o in ipairs(g.overlays) do
+      self.marks:add(cfg, "table_border", g.row, o[1], { virt_text = o[2], virt_text_pos = "overlay" })
+    end
+    if i == 1 and #top > 0 then
+      self.marks:add(cfg, false, g.row, 0, { virt_lines = top, virt_lines_above = true })
+    end
+    if #g.below > 0 then
+      self.marks:add(cfg, false, g.row, 0, { virt_lines = g.below })
+    end
+  end
   return true
 end
 
--- Virtual lines cannot hold a cursor. Enter the real-line table reader when
--- gj/gk reaches concealed source, then continue normal navigation there.
+-- A wrapped table's raw rows are drawn over screen row by screen row; move by
+-- real lines there so j/k step a table row at a time. The delimiter row is
+-- concealed outright, step over it. <leader>mt opens the reader.
 function M.move(key)
   if vim.v.count > 0 then
     vim.cmd.normal({ tostring(vim.v.count) .. key, bang = true })
     return
   end
 
-  local hidden = {}
+  local hidden, rows = {}, {}
   if vim.wo.conceallevel > 0 and vim.wo.concealcursor:find("n", 1, true) then
     local ui = require("render-markdown.core.ui")
     for _, extmark in ipairs(ui.get(vim.api.nvim_get_current_buf()):get()) do
       local mark = extmark:get()
-      if extmark.id and mark.conceal == "table_border" and mark.opts.conceal_lines ~= nil then
+      if extmark.id and mark.conceal == "table_border" and mark.opts.virt_text_pos == "overlay" then
+        rows[mark.start_row + 1] = true
+      elseif extmark.id and mark.conceal == "table_border" and mark.opts.conceal_lines ~= nil then
         local last = mark.opts.end_row or mark.start_row
         for row = mark.start_row, last do
           hidden[row + 1] = true
@@ -429,21 +498,29 @@ function M.move(key)
 
   local before = vim.fn.winsaveview()
   if not hidden[before.lnum] then
-    vim.cmd.normal({ "g" .. key, bang = true })
+    vim.cmd.normal({ (rows[before.lnum] and "" or "g") .. key, bang = true })
   end
   local row = vim.api.nvim_win_get_cursor(0)[1]
   if not hidden[row] then
     return
   end
-  local opened = require("md_table_edit").open({ entry = key, source_view = before })
-  if not opened then
-    vim.fn.winrestview(before)
+  local step = key == "j" and 1 or -1
+  while hidden[row] do
+    row = row + step
   end
+  if row < 1 or row > vim.api.nvim_buf_line_count(0) then
+    vim.fn.winrestview(before)
+    return
+  end
+  vim.api.nvim_win_set_cursor(0, { row, 0 })
 end
 
 function M.setup()
   local group = vim.api.nvim_create_augroup("md_table_wrap", {})
   local function navigation(buf)
+    -- snacks' scope guide treats a table under the cursor as a scope and
+    -- draws its bar on the blank line after it, past the overlays
+    vim.b[buf].snacks_scope = false
     for _, mapping in ipairs({ { "j", "j" }, { "k", "k" }, { "<Down>", "j" }, { "<Up>", "k" } }) do
       vim.keymap.set("n", mapping[1], function()
         M.move(mapping[2])

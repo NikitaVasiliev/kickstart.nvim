@@ -205,16 +205,13 @@ local function find_table(buf, row)
   return nearest, distance
 end
 
-function M.open(opts)
-  opts = opts or {}
+function M.open()
   local buf = vim.api.nvim_get_current_buf()
   local source_win = vim.api.nvim_get_current_win()
   local source_row = vim.api.nvim_win_get_cursor(0)[1] - 1
-  local node, distance = find_table(buf, source_row)
-  if not node or (opts.entry and distance ~= 0) then
-    if not opts.entry then
-      vim.notify("No Markdown tables found", vim.log.levels.INFO)
-    end
+  local node = find_table(buf, source_row)
+  if not node then
+    vim.notify("No Markdown tables found", vim.log.levels.INFO)
     return
   end
   local anchor = vim.api.nvim_buf_set_extmark(buf, ns, node:start(), 0, {})
@@ -223,8 +220,6 @@ function M.open(opts)
   vim.bo[view].filetype = "mdtable"
   local w = math.max(1, vim.o.columns - 6)
   local h = math.max(1, vim.o.lines - 8)
-  local footer = opts.entry and " j/k navigate · continue past either end to return · q back "
-    or " Edits apply to the document; save it with :w "
   local win = vim.api.nvim_open_win(view, true, {
     relative = "editor",
     width = w,
@@ -234,7 +229,7 @@ function M.open(opts)
     border = "rounded",
     title = " Table · i/a edit · Enter expand · Tab column · q close ",
     title_pos = "center",
-    footer = footer,
+    footer = " Edits apply to the document; save it with :w ",
     footer_pos = "center",
   })
   vim.wo[win].wrap = false
@@ -407,9 +402,6 @@ function M.open(opts)
     vim.api.nvim_del_augroup_by_id(group)
     return
   end
-  if opts.entry then
-    vim.api.nvim_win_set_cursor(win, { opts.entry == "j" and 1 or vim.api.nvim_buf_line_count(view), 0 })
-  end
   highlight()
   vim.api.nvim_create_autocmd("CursorMoved", { group = group, buffer = view, callback = highlight })
   vim.api.nvim_create_autocmd("VimResized", {
@@ -529,54 +521,11 @@ function M.open(opts)
     refresh()
     highlight()
   end, { buffer = view, desc = "Refresh table from document" })
-  local function close(direction)
-    -- Resolve the table's current position before wiping its tracking mark.
-    local pos = vim.api.nvim_buf_is_loaded(buf) and vim.api.nvim_buf_get_extmark_by_id(buf, ns, anchor, {})
-    local table_node = pos and #pos > 0 and find_table(buf, pos[1])
-    local target
-    if direction and table_node and table_node:start() == pos[1] then
-      local first, last = table_node:start(), table_node:start()
-      for child in table_node:iter_children() do
-        if vim.tbl_contains({ "pipe_table_row", "pipe_table_header", "pipe_table_delimiter_row" }, child:type()) then
-          local row = child:start()
-          last = math.max(last, row)
-        end
-      end
-      target = direction == "j" and last + 1 or first - 1
-      if target < 0 or target >= vim.api.nvim_buf_line_count(buf) then
-        target = direction == "j" and first - 1 or last + 1
-      end
-      if target < 0 or target >= vim.api.nvim_buf_line_count(buf) then
-        target = nil
-      end
-    end
+  vim.keymap.set("n", "q", function()
     vim.api.nvim_win_close(win, true)
     if vim.api.nvim_win_is_valid(source_win) and vim.api.nvim_win_get_buf(source_win) == buf then
       vim.api.nvim_set_current_win(source_win)
-      if target then
-        vim.api.nvim_win_set_cursor(source_win, { target + 1, 0 })
-      elseif opts.source_view then
-        vim.fn.winrestview(opts.source_view)
-      end
     end
-  end
-  if opts.entry then
-    for _, mapping in ipairs({ { "j", "j" }, { "k", "k" }, { "<Down>", "j" }, { "<Up>", "k" } }) do
-      local key = mapping[2]
-      vim.keymap.set("n", mapping[1], function()
-        local row = vim.api.nvim_win_get_cursor(win)[1]
-        local edge = key == "j" and vim.api.nvim_buf_line_count(view) or 1
-        if row == edge then
-          close(key)
-        else
-          vim.cmd.normal({ tostring(vim.v.count1) .. key, bang = true })
-          highlight()
-        end
-      end, { buffer = view, silent = true, desc = key == "j" and "Down" or "Up" })
-    end
-  end
-  vim.keymap.set("n", "q", function()
-    close()
   end, { buffer = view, desc = "Close table view" })
   return true
 end
