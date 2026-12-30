@@ -44,6 +44,8 @@ end
 local function open_editor(initial, on_submit)
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "wipe"
+  vim.bo[buf].buftype = "acwrite" -- with a name, lets :w reach BufWriteCmd below
+  api.nvim_buf_set_name(buf, "review-comment://" .. buf)
   vim.bo[buf].filetype = "markdown"
   if initial and initial ~= "" then
     api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(initial, "\n", { plain = true }))

@@ -29,3 +29,12 @@ mkdir -p "$DEST_DIR"
 ln -sfn "$SRC" "$DEST"
 echo "linked $DEST -> $SRC"
 echo "verify: revdiff will now open nvim instead of the TUI."
+
+# Same override for the revdiff-planning plugin: finished plans open in nvim.
+# Its data dir may not exist until the plugin first runs, so create it.
+PLAN_SRC="$(dirname "$SRC")/launch-plan-review.sh"
+PLAN_DEST="$HOME/.claude/plugins/data/revdiff-planning-revdiff/scripts/launch-plan-review.sh"
+chmod +x "$PLAN_SRC"
+mkdir -p "$(dirname "$PLAN_DEST")"
+ln -sfn "$PLAN_SRC" "$PLAN_DEST"
+echo "linked $PLAN_DEST -> $PLAN_SRC"

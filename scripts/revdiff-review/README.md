@@ -11,7 +11,8 @@ via a user-override launcher, so the skill's review loop runs unchanged.
 | nvim module | `lua/revdiff_review/init.lua` |
 | nvim spec (loads module) | `lua/plugins/revdiff-review.lua` |
 | override launcher (canonical) | `scripts/revdiff-review/launch-revdiff.sh` |
-| installer (symlinks launcher) | `scripts/revdiff-review/install.sh` |
+| plan launcher | `scripts/revdiff-review/launch-plan-review.sh` |
+| installer (symlinks both launchers) | `scripts/revdiff-review/install.sh` |
 
 The launcher and the module share the `REVDIFF_REVIEW_OUTPUT` / `REVDIFF_REVIEW_BASE`
 env protocol — keep them versioned together.
@@ -30,6 +31,19 @@ Interactive (no Claude) flow also works: annotate, `<leader>re` to export to
 `~/.config/revdiff/history/<repo>/<ts>.md`, then tell Claude "use my latest
 revdiff annotations".
 
+## Plans
+
+With `revdiff-planning@revdiff` installed, every plan Claude finishes in plan
+mode opens in the same nvim popup, before the approval prompt:
+
+- annotate (`<leader>rc` / `<leader>rf`) or edit the text and `:w`, then `:qa`:
+  Claude gets the notes and a diff of your edits, revises, and the next round
+  opens as an nvim diff against the last one;
+- `:qa` with no changes, or `:cq`: go to the normal approval prompt.
+
+Claude Code's own plan sidebar replaces plan mode, so it must be off:
+`claude plugin disable --scope user cc-plugin-plan@builtin`.
+
 ## Reproduce on a new host (from scratch)
 
 Prerequisites: `nvim`, `tmux`, `git`, `stow`, and the Claude Code CLI (`claude`).
@@ -44,6 +58,7 @@ cd ~/.dotfiles && stow nvim tmux shell        # + any other packages
 claude
 #   /plugin marketplace add umputun/revdiff
 #   /plugin install revdiff@revdiff
+#   /plugin install revdiff-planning@revdiff
 #   (exit)
 
 # 3. link the nvim override launcher into Claude's data dir
