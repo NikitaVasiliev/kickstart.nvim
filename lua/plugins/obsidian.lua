@@ -7,6 +7,7 @@ return {
   ft = "markdown",
   dependencies = { "nvim-lua/plenary.nvim" },
   opts = {
+    legacy_commands = false, -- only the unified :Obsidian command; silences the deprecation warning
     workspaces = {
       { name = "personal", path = "~/Documents/Obsidian Vault/personal/" },
     },
